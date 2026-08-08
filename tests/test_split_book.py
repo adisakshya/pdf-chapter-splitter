@@ -123,6 +123,14 @@ class TestGetChaptersFixed:
         assert chapters[0]["start"] == 0
         assert chapters[-1]["end"] == 97
 
+    def test_zero_raises(self):
+        with pytest.raises(ValueError):
+            sb.get_chapters_fixed(100, 0)
+
+    def test_negative_raises(self):
+        with pytest.raises(ValueError):
+            sb.get_chapters_fixed(100, -10)
+
 
 # ---------------------------------------------------------------------------
 # group_chapters
@@ -334,6 +342,27 @@ class TestWriteChunks:
         sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
         assert out_dir.exists()
 
+    def test_stale_files_from_prior_run_are_removed(self, tmp_path):
+        src_path = tmp_path / "book.pdf"
+        make_pdf(src_path, 20)
+        reader = PdfReader(str(src_path))
+        out_dir = tmp_path / "out"
+
+        # First run: 12 chunks (2-digit padding), leaves a stray unrelated file too.
+        first_chunks = [{"title": f"c{i}", "start": i, "end": i + 1} for i in range(12)]
+        sb.write_chunks(reader, first_chunks, out_dir)
+        (out_dir / "leftover.txt").write_text("stale")
+        assert len(list(out_dir.iterdir())) == 13
+
+        # Second run: fewer chunks (1-digit padding) - old files must not linger.
+        second_chunks = [{"title": "only", "start": 0, "end": 5}]
+        written = sb.write_chunks(reader, second_chunks, out_dir)
+
+        remaining = list(out_dir.iterdir())
+        assert len(remaining) == 1
+        assert remaining[0] == written[0]
+        assert not (out_dir / "leftover.txt").exists()
+
 
 # ---------------------------------------------------------------------------
 # Encryption
@@ -404,6 +433,29 @@ class TestCLI:
         result = run_cli([str(path), "--fixed", "3", "--list"])
         assert result.returncode == 0
         assert "pages_1-3" in result.stdout
+
+    def test_fixed_zero_rejected(self, tmp_path):
+        path = tmp_path / "book.pdf"
+        make_pdf(path, 10)
+        result = run_cli([str(path), "--fixed", "0", "--list"])
+        assert result.returncode == 1
+        assert "--fixed" in result.stderr
+        assert "positive" in result.stderr.lower()
+
+    def test_fixed_negative_rejected(self, tmp_path):
+        path = tmp_path / "book.pdf"
+        make_pdf(path, 10)
+        result = run_cli([str(path), "--fixed", "-5", "--list"])
+        assert result.returncode == 1
+        assert "--fixed" in result.stderr
+
+    def test_target_pages_negative_rejected_even_without_outline(self, tmp_path):
+        path = tmp_path / "book.pdf"
+        make_pdf(path, 10)
+        result = run_cli([str(path), "--target-pages", "-5", "--list"])
+        assert result.returncode == 1
+        assert "--target-pages" in result.stderr
+        assert "positive" in result.stderr.lower()
 
     def test_list_writes_zero_files(self, tmp_path):
         path = tmp_path / "book.pdf"

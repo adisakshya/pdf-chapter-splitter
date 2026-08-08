@@ -3,6 +3,7 @@
 
 import argparse
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -159,6 +160,9 @@ def _finalize_group(current, titles):
 
 
 def get_chapters_fixed(num_pages, fixed_n):
+    if fixed_n <= 0:
+        raise ValueError(f"fixed_n must be a positive integer, got {fixed_n}")
+
     chapters = []
     start = 0
     while start < num_pages:
@@ -180,6 +184,11 @@ def slugify(title, max_len=60):
 
 def write_chunks(reader, chunks, out_dir):
     out_path = Path(out_dir)
+    if out_path.exists():
+        # Clear any stale files from a prior run at this path (e.g. a
+        # different --level/--target-pages produced a different chunk
+        # count/plan) so old files never linger alongside the new ones.
+        shutil.rmtree(out_path)
     out_path.mkdir(parents=True, exist_ok=True)
 
     width = len(str(len(chunks)))
@@ -237,16 +246,23 @@ def main():
     parser = build_arg_parser()
     args = parser.parse_args()
 
+    if args.fixed is not None and args.fixed <= 0:
+        print(f"Error: --fixed must be a positive integer, got {args.fixed}.", file=sys.stderr)
+        sys.exit(1)
+    if args.target_pages is not None and args.target_pages <= 0:
+        print(f"Error: --target-pages must be a positive integer, got {args.target_pages}.", file=sys.stderr)
+        sys.exit(1)
+
     input_path = Path(args.input)
     reader, num_pages = load_reader(args.input)
     print(f"Loaded {input_path.name}: {num_pages} pages")
 
-    if args.fixed:
+    if args.fixed is not None:
         chapters = get_chapters_fixed(num_pages, args.fixed)
     else:
         chapters = get_chapters_from_outline(reader, args.level, num_pages)
         if chapters is None:
-            if args.target_pages:
+            if args.target_pages is not None:
                 chapters = get_chapters_fixed(num_pages, args.target_pages)
             else:
                 print(
@@ -256,7 +272,7 @@ def main():
                     file=sys.stderr,
                 )
                 sys.exit(1)
-        elif args.target_pages:
+        elif args.target_pages is not None:
             chapters = group_chapters(chapters, args.target_pages)
 
     print_plan(chapters, num_pages)
