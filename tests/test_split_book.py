@@ -457,6 +457,24 @@ class TestCLI:
         assert "--target-pages" in result.stderr
         assert "positive" in result.stderr.lower()
 
+    def test_level_zero_rejected_with_clear_error(self, tmp_path):
+        path = tmp_path / "book.pdf"
+        make_pdf_with_outline(path, [("Ch1", 0, 0), ("Ch2", 5, 0)], num_pages=10)
+        result = run_cli([str(path), "--level", "0", "--list"])
+        assert result.returncode == 1
+        assert "--level" in result.stderr
+        assert "positive" in result.stderr.lower()
+        # Must not look like a missing outline when the outline is fine at level 1.
+        assert "no usable outline" not in result.stderr
+
+    def test_level_negative_rejected(self, tmp_path):
+        path = tmp_path / "book.pdf"
+        make_pdf(path, 10)
+        result = run_cli([str(path), "--level", "-1", "--list"])
+        assert result.returncode == 1
+        assert "--level" in result.stderr
+        assert "positive" in result.stderr.lower()
+
     def test_list_writes_zero_files(self, tmp_path):
         path = tmp_path / "book.pdf"
         make_pdf_with_outline(path, [("Ch1", 0, 0), ("Ch2", 5, 0)], num_pages=10)

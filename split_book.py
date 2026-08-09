@@ -252,6 +252,11 @@ def main():
     if args.target_pages is not None and args.target_pages <= 0:
         print(f"Error: --target-pages must be a positive integer, got {args.target_pages}.", file=sys.stderr)
         sys.exit(1)
+    # Outline depth is 1-based in _walk_outline; 0 / negative can never match and
+    # used to fall through to a misleading "no usable outline" error.
+    if args.level <= 0:
+        print(f"Error: --level must be a positive integer, got {args.level}.", file=sys.stderr)
+        sys.exit(1)
 
     input_path = Path(args.input)
     reader, num_pages = load_reader(args.input)
