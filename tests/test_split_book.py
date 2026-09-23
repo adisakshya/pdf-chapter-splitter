@@ -295,6 +295,41 @@ class TestOutlineDetection:
         # pages 0-4 are front matter, legitimately uncovered
         assert chapters[0]["start"] == 5
 
+    def test_unresolvable_outline_entry_skipped_with_warning(self, tmp_path, capsys):
+        path = tmp_path / "unresolvable_dest.pdf"
+        writer = PdfWriter()
+        for i in range(20):
+            writer.add_blank_page(width=100 + i, height=200)
+        writer.add_outline_item("Ch1", 0)
+        writer.add_outline_item("Broken Bookmark", None)
+        writer.add_outline_item("Ch2", 10)
+        with open(path, "wb") as f:
+            writer.write(f)
+
+        reader = PdfReader(str(path))
+        chapters = sb.get_chapters_from_outline(reader, level=1, num_pages=20)
+        assert chapters == [
+            {"title": "Ch1", "start": 0, "end": 10},
+            {"title": "Ch2", "start": 10, "end": 20},
+        ]
+        captured = capsys.readouterr()
+        assert "warning: skipping outline entry 'Broken Bookmark'" in captured.err
+
+    def test_outline_entry_exception_skipped_with_warning(self, monkeypatch, capsys):
+        class MockItem:
+            title = "Faulty Bookmark"
+
+        class MockReader:
+            def get_destination_page_number(self, item):
+                raise RuntimeError("Corrupt bookmark dictionary")
+
+        out = []
+        sb._walk_outline([MockItem()], 1, 1, MockReader(), out)
+        assert out == []
+        captured = capsys.readouterr()
+        assert "warning: skipping outline entry 'Faulty Bookmark': Corrupt bookmark dictionary" in captured.err
+
+
 
 # ---------------------------------------------------------------------------
 # write_chunks content correctness
