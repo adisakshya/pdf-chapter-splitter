@@ -62,9 +62,20 @@ def _walk_outline(items, depth, level, reader, out):
             _walk_outline(item, depth + 1, level, reader, out)
             continue
         if depth == level:
+            title_hint = getattr(item, "title", None) or "Untitled"
             try:
                 page_num = reader.get_destination_page_number(item)
-            except Exception:
+            except Exception as exc:
+                print(
+                    f"warning: skipping outline entry {title_hint!r}: {exc}",
+                    file=sys.stderr,
+                )
+                continue
+            if page_num is None:
+                print(
+                    f"warning: skipping outline entry {title_hint!r}: destination page could not be resolved",
+                    file=sys.stderr,
+                )
                 continue
             title = item.title if item.title else "Untitled"
             out.append((page_num, title))
