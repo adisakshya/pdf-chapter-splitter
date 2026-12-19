@@ -14,7 +14,7 @@ pip install pypdf --break-system-packages
 ## Usage
 
 ```
-python split_book.py <input.pdf> [--level N] [--target-pages N] [--fixed N] [--out DIR] [--list]
+python split_book.py <input.pdf> [--level N] [--target-pages N | --fixed N] [--out DIR] [--list]
 ```
 
 ### Modes
@@ -39,6 +39,8 @@ python split_book.py book.pdf --level 2 --target-pages 60
 ```
 python split_book.py book.pdf --fixed 50
 ```
+
+Choose only one sizing mode. Passing both `--fixed` and `--target-pages` is a usage error, including with `--list`.
 
 ### Recommended workflow: `--list` first
 
