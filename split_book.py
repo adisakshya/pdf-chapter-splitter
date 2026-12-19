@@ -229,13 +229,14 @@ def build_arg_parser():
     )
     parser.add_argument("input", help="Path to the source PDF.")
     parser.add_argument("--level", type=int, default=1, help="Outline depth to split at (default 1).")
-    parser.add_argument(
+    sizing = parser.add_mutually_exclusive_group()
+    sizing.add_argument(
         "--target-pages", type=int, default=None,
         help="Grouping mode: merge consecutive chapters until each group is at least N pages.",
     )
-    parser.add_argument(
+    sizing.add_argument(
         "--fixed", type=int, default=None,
-        help="Fallback mode: ignore the outline and split every N pages.",
+        help="Ignore the outline and split every N pages. Cannot be combined with --target-pages.",
     )
     parser.add_argument("--out", type=str, default="./chunks", help="Base output directory (default ./chunks).")
     parser.add_argument("--list", action="store_true", help="Print the plan and exit without writing files.")

@@ -434,6 +434,17 @@ class TestCLI:
         assert result.returncode == 0
         assert "pages_1-3" in result.stdout
 
+    def test_fixed_and_target_pages_conflict_in_either_order(self, tmp_path):
+        path = tmp_path / "book.pdf"
+        make_pdf(path, 10)
+        for flags in (["--fixed", "3", "--target-pages", "5"],
+                      ["--target-pages", "5", "--fixed", "3"]):
+            result = run_cli([str(path), *flags, "--list"])
+            assert result.returncode == 2
+            assert "--fixed" in result.stderr
+            assert "--target-pages" in result.stderr
+            assert "Total chunks" not in result.stdout
+
     def test_fixed_zero_rejected(self, tmp_path):
         path = tmp_path / "book.pdf"
         make_pdf(path, 10)
