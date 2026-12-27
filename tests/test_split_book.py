@@ -427,12 +427,23 @@ class TestCLI:
         assert result.returncode == 1
         assert "--level" in result.stderr or "--fixed" in result.stderr
 
+    def test_target_pages_reports_fixed_windows_without_outline(self, tmp_path):
+        path = tmp_path / "book.pdf"
+        make_pdf(path, 10)
+        result = run_cli([str(path), "--target-pages", "4", "--list"])
+        assert result.returncode == 0
+        assert "no usable outline" in result.stderr.lower()
+        assert "fixed 4-page windows" in result.stderr
+        assert "pages_1-4" in result.stdout
+        assert "pages_9-10" in result.stdout
+
     def test_fixed_overrides_existing_outline(self, tmp_path):
         path = tmp_path / "book.pdf"
         make_pdf_with_outline(path, [("Ch1", 0, 0), ("Ch2", 5, 0)], num_pages=10)
         result = run_cli([str(path), "--fixed", "3", "--list"])
         assert result.returncode == 0
         assert "pages_1-3" in result.stdout
+        assert "falling back" not in result.stderr.lower()
 
     def test_fixed_zero_rejected(self, tmp_path):
         path = tmp_path / "book.pdf"
@@ -486,6 +497,7 @@ class TestCLI:
         out_dir = tmp_path / "chunks"
         result = run_cli([str(path), "--out", str(out_dir), "--target-pages", "25"])
         assert result.returncode == 0
+        assert "falling back" not in result.stderr.lower()
         subfolder = out_dir / "mybook"
         total_pages = 0
         for pdf_file in subfolder.glob("*.pdf"):

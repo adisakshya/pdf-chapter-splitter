@@ -263,6 +263,12 @@ def main():
         chapters = get_chapters_from_outline(reader, args.level, num_pages)
         if chapters is None:
             if args.target_pages is not None:
+                print(
+                    f"Note: no usable outline found at --level {args.level}; "
+                    f"falling back to fixed {args.target_pages}-page windows "
+                    "instead of grouping chapters.",
+                    file=sys.stderr,
+                )
                 chapters = get_chapters_fixed(num_pages, args.target_pages)
             else:
                 print(

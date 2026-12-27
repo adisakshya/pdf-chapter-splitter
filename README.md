@@ -52,9 +52,10 @@ python split_book.py book.pdf --level 1 --list
 Outlines commonly have multiple usable depths — e.g. `--level 1` might show
 only a handful of huge "Part" entries, while `--level 2` reveals the real
 ~30-40 chapters. Check a couple of `--level` values with `--list` before
-committing to a real split. If the PDF has no usable outline at any level,
-fall back to `--fixed N` or pair a shallow outline level with
-`--target-pages N`.
+committing to a real split. If there's no usable outline at the selected
+level, `--target-pages N` prints a note to stderr and splits every N pages
+instead of grouping chapters. Use `--fixed N` to choose that behavior
+explicitly.
 
 ### Output layout
 
