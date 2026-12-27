@@ -415,6 +415,23 @@ def run_cli(args):
 
 
 class TestCLI:
+    def test_whitespace_bookmark_matches_preview_and_filename(self, tmp_path):
+        path = tmp_path / "book.pdf"
+        make_pdf_with_outline(path, [("   ", 0, 0), ("Part Two", 1, 0)], num_pages=2)
+
+        preview = run_cli([str(path), "--level", "1", "--list"])
+        assert preview.returncode == 0, preview.stderr
+        assert "Untitled" in preview.stdout
+        assert "Part Two" in preview.stdout
+
+        out_dir = tmp_path / "chunks"
+        result = run_cli([str(path), "--level", "1", "--out", str(out_dir)])
+        assert result.returncode == 0, result.stderr
+        assert sorted(p.name for p in (out_dir / "book").glob("*.pdf")) == [
+            "1_untitled.pdf",
+            "2_Part_Two.pdf",
+        ]
+
     def test_missing_input_file(self, tmp_path):
         result = run_cli([str(tmp_path / "does_not_exist.pdf")])
         assert result.returncode == 1

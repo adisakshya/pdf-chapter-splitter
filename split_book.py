@@ -219,7 +219,8 @@ def print_plan(chapters, num_pages):
         page_count = ch["end"] - ch["start"]
         total_pages_covered += page_count
         page_range = f"{ch['start'] + 1}-{ch['end']}"
-        print(f"{i:>4}  {page_range:>15}  {page_count:>6}  {ch['title']}")
+        title = ch["title"] if ch["title"].strip() else "Untitled"
+        print(f"{i:>4}  {page_range:>15}  {page_count:>6}  {title}")
     print(f"\nTotal chunks: {len(chapters)}, total pages covered: {total_pages_covered}")
 
 
