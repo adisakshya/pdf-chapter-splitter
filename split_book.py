@@ -3,7 +3,6 @@
 
 import argparse
 import re
-import shutil
 import sys
 from pathlib import Path
 
@@ -182,13 +181,19 @@ def slugify(title, max_len=60):
     return cleaned if cleaned else "untitled"
 
 
+_OWN_OUTPUT_RE = re.compile(r"^\d+_.*\.pdf$")
+
+
 def write_chunks(reader, chunks, out_dir):
     out_path = Path(out_dir)
-    if out_path.exists():
-        # Clear any stale files from a prior run at this path (e.g. a
-        # different --level/--target-pages produced a different chunk
-        # count/plan) so old files never linger alongside the new ones.
-        shutil.rmtree(out_path)
+    if out_path.is_dir() and not out_path.is_symlink():
+        # Remove only files this tool itself produces (NN_<slug>.pdf) from a
+        # prior run, so a different --level/--target-pages plan never leaves
+        # stale chunks behind. Anything else in the folder is the user's and
+        # is never deleted.
+        for stale in out_path.iterdir():
+            if stale.is_file() and not stale.is_symlink() and _OWN_OUTPUT_RE.match(stale.name):
+                stale.unlink()
     out_path.mkdir(parents=True, exist_ok=True)
 
     width = len(str(len(chunks)))

@@ -342,26 +342,56 @@ class TestWriteChunks:
         sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
         assert out_dir.exists()
 
-    def test_stale_files_from_prior_run_are_removed(self, tmp_path):
+    def test_stale_chunks_from_prior_run_are_removed_but_unrelated_files_survive(self, tmp_path):
         src_path = tmp_path / "book.pdf"
         make_pdf(src_path, 20)
         reader = PdfReader(str(src_path))
         out_dir = tmp_path / "out"
 
-        # First run: 12 chunks (2-digit padding), leaves a stray unrelated file too.
+        # First run: 12 chunks (2-digit padding).
         first_chunks = [{"title": f"c{i}", "start": i, "end": i + 1} for i in range(12)]
         sb.write_chunks(reader, first_chunks, out_dir)
-        (out_dir / "leftover.txt").write_text("stale")
-        assert len(list(out_dir.iterdir())) == 13
+        # Hand-placed, unrelated content (GH #4): must never be deleted.
+        (out_dir / "my_notes.txt").write_text("keep me")
+        (out_dir / "notes.pdf").write_bytes(b"not a chunk")
+        sub = out_dir / "sub"
+        sub.mkdir()
+        (sub / "inner.txt").write_text("keep me too")
+        assert len(list(out_dir.iterdir())) == 15
 
-        # Second run: fewer chunks (1-digit padding) - old files must not linger.
+        # Second run: fewer chunks (1-digit padding) - old chunk files must not linger.
         second_chunks = [{"title": "only", "start": 0, "end": 5}]
         written = sb.write_chunks(reader, second_chunks, out_dir)
 
-        remaining = list(out_dir.iterdir())
-        assert len(remaining) == 1
-        assert remaining[0] == written[0]
-        assert not (out_dir / "leftover.txt").exists()
+        remaining = {p.name for p in out_dir.iterdir()}
+        assert remaining == {written[0].name, "my_notes.txt", "notes.pdf", "sub"}
+        assert (out_dir / "my_notes.txt").read_text() == "keep me"
+        assert (out_dir / "notes.pdf").read_bytes() == b"not a chunk"
+        assert (sub / "inner.txt").read_text() == "keep me too"
+
+    def test_repeated_split_same_plan_is_idempotent(self, tmp_path):
+        src_path = tmp_path / "book.pdf"
+        make_pdf(src_path, 6)
+        reader = PdfReader(str(src_path))
+        out_dir = tmp_path / "out"
+        chunks = [{"title": "a", "start": 0, "end": 3}, {"title": "b", "start": 3, "end": 6}]
+        sb.write_chunks(reader, chunks, out_dir)
+        (out_dir / "my_notes.txt").write_text("keep me")
+        written = sb.write_chunks(reader, chunks, out_dir)
+        assert {p.name for p in out_dir.iterdir()} == {w.name for w in written} | {"my_notes.txt"}
+
+    def test_symlink_inside_out_dir_is_not_followed_or_deleted(self, tmp_path):
+        src_path = tmp_path / "book.pdf"
+        make_pdf(src_path, 3)
+        reader = PdfReader(str(src_path))
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        target = tmp_path / "precious.pdf"
+        target.write_bytes(b"precious")
+        link = out_dir / "1_link.pdf"
+        link.symlink_to(target)
+        sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert target.read_bytes() == b"precious"
 
 
 # ---------------------------------------------------------------------------
