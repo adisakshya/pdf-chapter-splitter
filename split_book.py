@@ -70,12 +70,19 @@ def _walk_outline(items, depth, level, reader, out):
             out.append((page_num, title))
 
 
-def get_chapters_from_outline(reader, level, num_pages):
+def _read_outline(reader):
+    """Return an empty list for an absent outline and None for a read error."""
     try:
-        outline = reader.outline
+        return getattr(reader, "outline", None) or []
     except Exception:
-        outline = None
+        return None
 
+
+def get_chapters_from_outline(reader, level, num_pages):
+    return _chapters_at_level(reader, _read_outline(reader), level, num_pages)
+
+
+def _chapters_at_level(reader, outline, level, num_pages):
     if not outline:
         return None
 
@@ -260,15 +267,23 @@ def main():
     if args.fixed is not None:
         chapters = get_chapters_fixed(num_pages, args.fixed)
     else:
-        chapters = get_chapters_from_outline(reader, args.level, num_pages)
+        outline = _read_outline(reader)
+        chapters = _chapters_at_level(reader, outline, args.level, num_pages)
         if chapters is None:
             if args.target_pages is not None:
                 chapters = get_chapters_fixed(num_pages, args.target_pages)
             else:
+                if outline is None:
+                    reason = "could not read the PDF outline."
+                elif not outline:
+                    reason = "this PDF has no outline (bookmarks)."
+                else:
+                    reason = (
+                        f"no usable outline entries at --level {args.level}. "
+                        "Try a different --level."
+                    )
                 print(
-                    f"Error: no usable outline found at --level {args.level}. "
-                    f"Try a different --level (e.g. --level {args.level + 1}), "
-                    f"or use --fixed N / --target-pages N to split without an outline.",
+                    f"Error: {reason} To split by page count, use --fixed N or --target-pages N.",
                     file=sys.stderr,
                 )
                 sys.exit(1)

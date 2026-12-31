@@ -415,6 +415,43 @@ def run_cli(args):
 
 
 class TestCLI:
+    def test_list_without_bookmarks_suggests_only_page_based_splits(self, tmp_path):
+        path = make_pdf(tmp_path / "book.pdf", 10)
+        result = run_cli([str(path), "--list"])
+        assert result.returncode == 1
+        assert "no outline" in result.stderr.lower()
+        assert "--level" not in result.stderr
+        assert "--fixed" in result.stderr
+        assert "--target-pages" in result.stderr
+
+    def test_missing_outline_level_suggests_a_different_depth(self, tmp_path):
+        path = make_pdf_with_outline(tmp_path / "book.pdf", [("Part", 0, 0)], 10)
+        result = run_cli([str(path), "--level", "2", "--list"])
+        assert result.returncode == 1
+        assert "no usable outline entries at --level 2" in result.stderr.lower()
+        assert "different --level" in result.stderr
+        assert "--level 3" not in result.stderr
+
+    def test_unreadable_outline_is_not_retried_or_reported_as_absent(self, monkeypatch, capsys):
+        class BrokenReader:
+            reads = 0
+
+            @property
+            def outline(self):
+                self.reads += 1
+                raise ValueError("broken outline")
+
+        reader = BrokenReader()
+        monkeypatch.setattr(sb, "load_reader", lambda path: (reader, 10))
+        monkeypatch.setattr(sys, "argv", [SCRIPT, "book.pdf", "--list"])
+        with pytest.raises(SystemExit) as exc:
+            sb.main()
+        assert exc.value.code == 1
+        assert reader.reads == 1
+        err = capsys.readouterr().err
+        assert "could not read" in err.lower()
+        assert "--level" not in err
+
     def test_missing_input_file(self, tmp_path):
         result = run_cli([str(tmp_path / "does_not_exist.pdf")])
         assert result.returncode == 1
