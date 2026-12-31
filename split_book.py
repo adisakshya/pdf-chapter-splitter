@@ -2,8 +2,13 @@
 """Split a book PDF into chapter-sized (or fixed-size) chunks for NotebookLM."""
 
 import argparse
+import hashlib
+import json
+import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
@@ -181,39 +186,150 @@ def slugify(title, max_len=60):
     return cleaned if cleaned else "untitled"
 
 
-_OWN_OUTPUT_RE = re.compile(r"^\d+_.*\.pdf$")
+MANIFEST_NAME = ".pdf-chapter-splitter-manifest.json"
+_MANIFEST_VERSION = 1
+
+
+class OutputCollisionError(Exception):
+    """Raised when writing would touch something this tool does not own."""
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _load_owned(out_path):
+    """Return {filename: sha256} for files the manifest proves this tool wrote
+    and that are still unmodified regular files. Anything else (no manifest,
+    corrupt manifest, symlinks, edited files, names with path parts) is
+    user-owned and absent from the result."""
+    manifest = out_path / MANIFEST_NAME
+    if manifest.is_symlink() or not manifest.is_file():
+        return {}
+    try:
+        data = json.loads(manifest.read_text())
+        entries = data["files"]
+        if not isinstance(entries, dict):
+            return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    owned = {}
+    for name, digest in entries.items():
+        if not isinstance(name, str) or not isinstance(digest, str):
+            continue
+        if name != Path(name).name or name in ("", ".", "..") or name == MANIFEST_NAME:
+            continue
+        p = out_path / name
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            if _sha256(p) == digest:
+                owned[name] = digest
+        except OSError:
+            continue
+    return owned
 
 
 def write_chunks(reader, chunks, out_dir):
+    """Write one PDF per chunk into out_dir, safely (GH #4).
+
+    * Ownership is explicit: a manifest lists exactly the files a previous run
+      wrote (with checksums). Only those, still unmodified, are ever replaced
+      or removed. Files matching the naming pattern but not in the manifest
+      (including output of older versions) are treated as the user's.
+    * A planned output name that already exists and is not verified-owned
+      (including symlinks, dangling ones too) aborts the run before anything
+      is written, with a diagnostic.
+    * New output is staged in a temporary folder and only moved into place
+      once every chunk was written; on any error the previous output is
+      restored and the staging area removed.
+    """
     out_path = Path(out_dir)
-    if out_path.is_dir() and not out_path.is_symlink():
-        # Remove only files this tool itself produces (NN_<slug>.pdf) from a
-        # prior run, so a different --level/--target-pages plan never leaves
-        # stale chunks behind. Anything else in the folder is the user's and
-        # is never deleted.
-        for stale in out_path.iterdir():
-            if stale.is_file() and not stale.is_symlink() and _OWN_OUTPUT_RE.match(stale.name):
-                stale.unlink()
-    out_path.mkdir(parents=True, exist_ok=True)
+    if out_path.is_symlink():
+        raise OutputCollisionError(f"output directory {out_path} is a symlink; refusing to write through it")
+    if out_path.exists() and not out_path.is_dir():
+        raise OutputCollisionError(f"output path {out_path} exists and is not a directory")
 
     width = len(str(len(chunks)))
-    written = []
+    plan = []
     for i, chunk in enumerate(chunks, start=1):
-        writer = PdfWriter()
-        for page_idx in range(chunk["start"], chunk["end"]):
-            writer.add_page(reader.pages[page_idx])
+        filename = f"{str(i).zfill(width)}_{slugify(chunk['title'])}.pdf"
+        plan.append((filename, chunk))
+    names = [n for n, _ in plan]
+    if len(set(names)) != len(names):
+        raise OutputCollisionError("planned output filenames are not unique")
+    if MANIFEST_NAME in names:
+        raise OutputCollisionError("planned output name clashes with the manifest")
 
-        idx_str = str(i).zfill(width)
-        filename = f"{idx_str}_{slugify(chunk['title'])}.pdf"
+    owned = _load_owned(out_path) if out_path.is_dir() else {}
+
+    collisions = [n for n in names if os.path.lexists(out_path / n) and n not in owned]
+    if collisions:
+        listing = ", ".join(sorted(collisions))
+        raise OutputCollisionError(
+            f"refusing to overwrite files this tool did not create in {out_path}: {listing}. "
+            f"Move or delete them (or choose a different --out) and re-run."
+        )
+
+    out_path.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=out_path))
+    backup = staging / "backup"
+    new_dir = staging / "new"
+    committed = []   # final paths of newly placed files
+    backed_up = []   # (final path, backup path) of owned files moved aside
+    try:
+        new_dir.mkdir()
+        backup.mkdir()
+        digests = {}
+        for filename, chunk in plan:
+            writer = PdfWriter()
+            for page_idx in range(chunk["start"], chunk["end"]):
+                writer.add_page(reader.pages[page_idx])
+            staged = new_dir / filename
+            with open(staged, "wb") as f:
+                writer.write(f)
+            digests[filename] = _sha256(staged)
+
+        # Commit: move verified-owned old files aside, then move new files in.
+        for old in owned:
+            src = out_path / old
+            dst = backup / old
+            os.replace(src, dst)
+            backed_up.append((src, dst))
+        for filename, _ in plan:
+            final = out_path / filename
+            if os.path.lexists(final):
+                raise OutputCollisionError(f"{final} appeared during the run; aborting")
+            os.replace(new_dir / filename, final)
+            committed.append(final)
+
+        manifest_tmp = staging / "manifest.json"
+        manifest_tmp.write_text(json.dumps({"version": _MANIFEST_VERSION, "files": digests}, indent=2))
+        os.replace(manifest_tmp, out_path / MANIFEST_NAME)
+    except BaseException:
+        for final in committed:
+            try:
+                os.unlink(final)
+            except OSError:
+                pass
+        for src, dst in backed_up:
+            try:
+                os.replace(dst, src)
+            except OSError:
+                pass
+        raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+    written = []
+    for filename, chunk in plan:
         file_path = out_path / filename
-
-        with open(file_path, "wb") as f:
-            writer.write(f)
-
-        num_pages = chunk["end"] - chunk["start"]
-        print(f"Wrote {file_path} ({num_pages} pages)")
+        print(f"Wrote {file_path} ({chunk['end'] - chunk['start']} pages)")
         written.append(file_path)
-
     return written
 
 
@@ -287,7 +403,11 @@ def main():
 
     out_dir = Path(args.out) / input_path.stem
     print(f"\nOutput directory: {out_dir}")
-    write_chunks(reader, chapters, out_dir)
+    try:
+        write_chunks(reader, chapters, out_dir)
+    except OutputCollisionError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

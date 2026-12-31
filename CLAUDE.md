@@ -73,6 +73,9 @@ makes them unit-testable without building real PDF fixtures — see
 - **Encrypted PDFs** are handled transparently when they use an empty owner
   password (common for ebook exports) via `reader.decrypt("")`. A real
   password fails with a message suggesting `qpdf --decrypt`.
+- **Ownership of output files is manifest-based** (`write_chunks`): never infer
+  ownership from a filename pattern; refuse collisions (incl. symlinks), stage
+  then commit with rollback. See README "Re-splitting".
 - **Output path convention**: `--out` is a *base* directory; actual files go
   into `<out>/<input-stem>/` so multiple books can share one `--out` without
   filename collisions.

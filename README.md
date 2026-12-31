@@ -72,6 +72,26 @@ This per-book subfolder (under a shared `--out` base directory, default
 `./chunks`) lets you split multiple books into the same output location
 without filename collisions.
 
+### Re-splitting and what the tool will touch (GH #4)
+
+Each run records exactly which files it wrote, with checksums, in
+`.pdf-chapter-splitter-manifest.json` inside the book's output folder.
+
+- Only files listed there **and still unmodified** are replaced or removed on a
+  re-split (so stale chunks from a different plan are cleaned up). Everything
+  else in the folder, including PDFs that merely look like chunk names, is
+  yours and is left alone.
+- If a new chunk would land on a name that exists but is not verified as the
+  tool's own (including symlinks, even dangling ones, and output from older
+  versions that had no manifest), the run stops before writing anything and
+  lists the files. Move or delete them, or use another `--out`.
+- New chunks are staged in a hidden temporary folder and moved in only after
+  all of them were written. If anything fails, the previous output is
+  restored and the staging folder removed.
+- Legacy folders (no manifest) are never cleaned automatically: delete the old
+  chunks yourself once, then re-run.
+- A symlinked output folder is refused.
+
 ## Tests
 
 ```

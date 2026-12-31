@@ -357,14 +357,14 @@ class TestWriteChunks:
         sub = out_dir / "sub"
         sub.mkdir()
         (sub / "inner.txt").write_text("keep me too")
-        assert len(list(out_dir.iterdir())) == 15
+        assert len(list(out_dir.iterdir())) == 16  # 12 chunks + manifest + 3 user items
 
         # Second run: fewer chunks (1-digit padding) - old chunk files must not linger.
         second_chunks = [{"title": "only", "start": 0, "end": 5}]
         written = sb.write_chunks(reader, second_chunks, out_dir)
 
         remaining = {p.name for p in out_dir.iterdir()}
-        assert remaining == {written[0].name, "my_notes.txt", "notes.pdf", "sub"}
+        assert remaining == {written[0].name, sb.MANIFEST_NAME, "my_notes.txt", "notes.pdf", "sub"}
         assert (out_dir / "my_notes.txt").read_text() == "keep me"
         assert (out_dir / "notes.pdf").read_bytes() == b"not a chunk"
         assert (sub / "inner.txt").read_text() == "keep me too"
@@ -378,7 +378,7 @@ class TestWriteChunks:
         sb.write_chunks(reader, chunks, out_dir)
         (out_dir / "my_notes.txt").write_text("keep me")
         written = sb.write_chunks(reader, chunks, out_dir)
-        assert {p.name for p in out_dir.iterdir()} == {w.name for w in written} | {"my_notes.txt"}
+        assert {p.name for p in out_dir.iterdir()} == {w.name for w in written} | {"my_notes.txt", sb.MANIFEST_NAME}
 
     def test_symlink_inside_out_dir_is_not_followed_or_deleted(self, tmp_path):
         src_path = tmp_path / "book.pdf"
@@ -392,6 +392,163 @@ class TestWriteChunks:
         link.symlink_to(target)
         sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
         assert target.read_bytes() == b"precious"
+
+
+class TestWriteChunksSafety:
+    """GH #4 review round one: three P1s, synthetic fixtures only."""
+
+    def _reader(self, tmp_path, pages=6):
+        src = tmp_path / "book.pdf"
+        make_pdf(src, pages)
+        return PdfReader(str(src))
+
+    def test_unrelated_pdf_matching_name_pattern_survives(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}, {"title": "b", "start": 3, "end": 6}], out_dir)
+        (out_dir / "99_personal.pdf").write_bytes(b"mine")
+        sb.write_chunks(reader, [{"title": "only", "start": 0, "end": 6}], out_dir)
+        assert (out_dir / "99_personal.pdf").read_bytes() == b"mine"
+
+    def test_legacy_untracked_file_colliding_with_output_name_is_refused(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        (out_dir / "1_a.pdf").write_bytes(b"legacy")
+        with pytest.raises(sb.OutputCollisionError, match="1_a.pdf"):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert (out_dir / "1_a.pdf").read_bytes() == b"legacy"
+        assert not (out_dir / sb.MANIFEST_NAME).exists()
+        assert [p.name for p in out_dir.iterdir()] == ["1_a.pdf"]
+
+    def test_legacy_untracked_non_colliding_file_survives(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        (out_dir / "7_old_tool_output.pdf").write_bytes(b"legacy")
+        sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert (out_dir / "7_old_tool_output.pdf").read_bytes() == b"legacy"
+
+    def test_symlink_at_output_name_not_followed_target_unchanged(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        target = tmp_path / "precious.txt"
+        target.write_bytes(b"precious")
+        (out_dir / "1_a.pdf").symlink_to(target)
+        with pytest.raises(sb.OutputCollisionError):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert target.read_bytes() == b"precious"
+        assert (out_dir / "1_a.pdf").is_symlink()
+
+    def test_dangling_symlink_at_output_name_is_refused(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        missing = tmp_path / "does_not_exist.txt"
+        (out_dir / "1_a.pdf").symlink_to(missing)
+        with pytest.raises(sb.OutputCollisionError):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert not missing.exists()
+
+    def test_symlinked_output_dir_is_refused(self, tmp_path):
+        reader = self._reader(tmp_path)
+        real = tmp_path / "real"
+        real.mkdir()
+        link = tmp_path / "out"
+        link.symlink_to(real, target_is_directory=True)
+        with pytest.raises(sb.OutputCollisionError):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], link)
+        assert list(real.iterdir()) == []
+
+    def test_owned_file_edited_by_user_is_treated_as_user_owned(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        (out_dir / "1_a.pdf").write_bytes(b"user edited")
+        with pytest.raises(sb.OutputCollisionError):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert (out_dir / "1_a.pdf").read_bytes() == b"user edited"
+
+    def test_stale_verified_owned_chunks_are_cleaned_up(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}, {"title": "b", "start": 3, "end": 6}], out_dir)
+        written = sb.write_chunks(reader, [{"title": "x", "start": 0, "end": 6}], out_dir)
+        names = {p.name for p in out_dir.iterdir()}
+        assert names == {written[0].name, sb.MANIFEST_NAME}
+
+    def test_corrupt_manifest_means_nothing_is_owned(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        written = sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        (out_dir / sb.MANIFEST_NAME).write_text("{not json")
+        with pytest.raises(sb.OutputCollisionError):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert written[0].exists()
+
+    def test_manifest_cannot_claim_files_outside_output_dir(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        victim = tmp_path / "victim.pdf"
+        victim.write_bytes(b"victim")
+        import json, hashlib
+        digest = hashlib.sha256(b"victim").hexdigest()
+        (out_dir / sb.MANIFEST_NAME).write_text(json.dumps({"files": {"../victim.pdf": digest}}))
+        sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert victim.read_bytes() == b"victim"
+
+    def test_write_failure_preserves_previous_output_and_cleans_staging(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        first = [{"title": "a", "start": 0, "end": 3}, {"title": "b", "start": 3, "end": 6}]
+        written = sb.write_chunks(reader, first, out_dir)
+        before = {p.name: p.read_bytes() for p in out_dir.iterdir()}
+        # Second plan fails midway: the second chunk points past the last page.
+        bad = [{"title": "x", "start": 0, "end": 3}, {"title": "y", "start": 3, "end": 99}]
+        with pytest.raises(Exception):
+            sb.write_chunks(reader, bad, out_dir)
+        after = {p.name: p.read_bytes() for p in out_dir.iterdir()}
+        assert after == before
+        assert all(w.exists() for w in written)
+
+    def test_commit_failure_rolls_back(self, tmp_path, monkeypatch):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}, {"title": "b", "start": 3, "end": 6}], out_dir)
+        before = {p.name: p.read_bytes() for p in out_dir.iterdir()}
+
+        real_replace = sb.os.replace
+        calls = {"n": 0}
+
+        def flaky(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 4:  # after two old files moved aside and one new placed
+                raise OSError("simulated commit failure")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(sb.os, "replace", flaky)
+        with pytest.raises(OSError):
+            sb.write_chunks(reader, [{"title": "x", "start": 0, "end": 3}, {"title": "y", "start": 3, "end": 6}], out_dir)
+        monkeypatch.undo()
+        after = {p.name: p.read_bytes() for p in out_dir.iterdir()}
+        assert after == before
+
+    def test_cli_reports_collision_and_exits_nonzero(self, tmp_path):
+        src = tmp_path / "book.pdf"
+        make_pdf(src, 4)
+        out_base = tmp_path / "chunks"
+        book_out = out_base / "book"
+        book_out.mkdir(parents=True)
+        (book_out / "1_pages_1-4.pdf").write_bytes(b"mine")
+        proc = subprocess.run(
+            [sys.executable, str(Path(sb.__file__)), str(src), "--fixed", "4", "--out", str(out_base)],
+            capture_output=True, text=True,
+        )
+        assert proc.returncode == 1
+        assert "refusing to overwrite" in proc.stderr
+        assert (book_out / "1_pages_1-4.pdf").read_bytes() == b"mine"
 
 
 # ---------------------------------------------------------------------------
