@@ -194,12 +194,47 @@ class OutputCollisionError(Exception):
     """Raised when writing would touch something this tool does not own."""
 
 
+class OutputRecoveryError(Exception):
+    """Raised when a failed write could not be fully rolled back.
+
+    The previous output is NOT guaranteed to be intact. The staging folder
+    holding the only remaining copies is kept and named in the message."""
+
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _check_manifest_slot(out_path):
+    """Refuse to touch a manifest path this tool cannot prove it wrote.
+
+    An absent manifest is fine. An existing one must be a regular file (not a
+    symlink) in this tool's format; anything else (user file that happens to
+    have the reserved name, corrupt JSON, wrong version, a directory, a
+    dangling link) is user-owned, so the run stops before any write."""
+    manifest = out_path / MANIFEST_NAME
+    if not os.path.lexists(manifest):
+        return
+    problem = None
+    if manifest.is_symlink() or not manifest.is_file():
+        problem = "is a symlink or not a regular file"
+    else:
+        try:
+            data = json.loads(manifest.read_text())
+            if (not isinstance(data, dict) or data.get("version") != _MANIFEST_VERSION
+                    or not isinstance(data.get("files"), dict)):
+                problem = "is not in this tool's manifest format"
+        except (OSError, ValueError):
+            problem = "is unreadable or not valid JSON"
+    if problem:
+        raise OutputCollisionError(
+            f"refusing to overwrite {manifest}: it {problem}, so it is treated as yours, "
+            f"not this tool's. Move or delete it (or choose a different --out) and re-run."
+        )
 
 
 def _load_owned(out_path):
@@ -265,6 +300,8 @@ def write_chunks(reader, chunks, out_dir):
     if MANIFEST_NAME in names:
         raise OutputCollisionError("planned output name clashes with the manifest")
 
+    if out_path.is_dir():
+        _check_manifest_slot(out_path)
     owned = _load_owned(out_path) if out_path.is_dir() else {}
 
     collisions = [n for n in names if os.path.lexists(out_path / n) and n not in owned]
@@ -281,6 +318,7 @@ def write_chunks(reader, chunks, out_dir):
     new_dir = staging / "new"
     committed = []   # final paths of newly placed files
     backed_up = []   # (final path, backup path) of owned files moved aside
+    keep_staging = False
     try:
         new_dir.mkdir()
         backup.mkdir()
@@ -310,20 +348,32 @@ def write_chunks(reader, chunks, out_dir):
         manifest_tmp = staging / "manifest.json"
         manifest_tmp.write_text(json.dumps({"version": _MANIFEST_VERSION, "files": digests}, indent=2))
         os.replace(manifest_tmp, out_path / MANIFEST_NAME)
-    except BaseException:
+    except BaseException as exc:
+        problems = []
         for final in committed:
             try:
                 os.unlink(final)
-            except OSError:
-                pass
+            except OSError as e:
+                problems.append(f"could not remove new file {final}: {e}")
         for src, dst in backed_up:
             try:
                 os.replace(dst, src)
-            except OSError:
-                pass
+            except OSError as e:
+                problems.append(f"could not restore {src} from {dst}: {e}")
+        if problems:
+            # Never delete the staging area: it may hold the only copy of the
+            # previous output. Report where it is and what failed.
+            keep_staging = True
+            raise OutputRecoveryError(
+                f"write failed ({exc!r}) and rollback was INCOMPLETE. Previous output may be "
+                f"missing from {out_path}. Recoverable copies are kept in {staging} "
+                f"(old files in {backup}). Problems: " + "; ".join(problems)
+                + ". Copy the files back manually, then delete the staging folder."
+            ) from exc
         raise
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if not keep_staging:
+            shutil.rmtree(staging, ignore_errors=True)
 
     written = []
     for filename, chunk in plan:
@@ -405,7 +455,7 @@ def main():
     print(f"\nOutput directory: {out_dir}")
     try:
         write_chunks(reader, chapters, out_dir)
-    except OutputCollisionError as e:
+    except (OutputCollisionError, OutputRecoveryError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 

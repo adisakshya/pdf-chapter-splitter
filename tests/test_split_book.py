@@ -495,7 +495,7 @@ class TestWriteChunksSafety:
         victim.write_bytes(b"victim")
         import json, hashlib
         digest = hashlib.sha256(b"victim").hexdigest()
-        (out_dir / sb.MANIFEST_NAME).write_text(json.dumps({"files": {"../victim.pdf": digest}}))
+        (out_dir / sb.MANIFEST_NAME).write_text(json.dumps({"version": 1, "files": {"../victim.pdf": digest}}))
         sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
         assert victim.read_bytes() == b"victim"
 
@@ -534,6 +534,86 @@ class TestWriteChunksSafety:
         monkeypatch.undo()
         after = {p.name: p.read_bytes() for p in out_dir.iterdir()}
         assert after == before
+
+    # ---- GH #4 review round two: two P1s -------------------------------
+
+    @pytest.mark.parametrize("content", [b"my own notes", b"{not json", b'{"files": {}}', b'{"version": 1, "files": []}', b"[]"])
+    def test_untracked_or_invalid_manifest_is_preserved_and_refused(self, tmp_path, content):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        (out_dir / sb.MANIFEST_NAME).write_bytes(content)
+        with pytest.raises(sb.OutputCollisionError, match="manifest"):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert (out_dir / sb.MANIFEST_NAME).read_bytes() == content
+        assert [p.name for p in out_dir.iterdir()] == [sb.MANIFEST_NAME]
+
+    def test_manifest_symlink_and_dangling_link_are_refused(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        target = tmp_path / "precious.json"
+        target.write_bytes(b"precious")
+        (out_dir / sb.MANIFEST_NAME).symlink_to(target)
+        with pytest.raises(sb.OutputCollisionError):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert target.read_bytes() == b"precious"
+        (out_dir / sb.MANIFEST_NAME).unlink()
+        (out_dir / sb.MANIFEST_NAME).symlink_to(tmp_path / "missing.json")
+        with pytest.raises(sb.OutputCollisionError):
+            sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert not (tmp_path / "missing.json").exists()
+
+    def test_valid_manifest_still_allows_resplit(self, tmp_path):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        written = sb.write_chunks(reader, [{"title": "a", "start": 0, "end": 3}], out_dir)
+        assert written[0].exists()
+
+    def test_rollback_failure_keeps_backup_and_reports_recovery(self, tmp_path, monkeypatch, capsys):
+        reader = self._reader(tmp_path)
+        out_dir = tmp_path / "out"
+        first = [{"title": "a", "start": 0, "end": 3}, {"title": "b", "start": 3, "end": 6}]
+        sb.write_chunks(reader, first, out_dir)
+        old = {p.name: p.read_bytes() for p in out_dir.iterdir() if p.name != sb.MANIFEST_NAME}
+
+        real_replace = sb.os.replace
+        state = {"n": 0, "commit_failed": False}
+
+        def flaky(src, dst):
+            state["n"] += 1
+            if state["n"] == 4:
+                state["commit_failed"] = True
+                raise OSError("simulated commit failure")
+            # every restore (move from backup back into out_dir) fails too
+            if state["commit_failed"] and "backup" in str(src):
+                raise OSError("simulated restore failure")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(sb.os, "replace", flaky)
+        with pytest.raises(sb.OutputRecoveryError) as ei:
+            sb.write_chunks(reader, [{"title": "x", "start": 0, "end": 3}, {"title": "y", "start": 3, "end": 6}], out_dir)
+        monkeypatch.undo()
+        msg = str(ei.value)
+        assert "INCOMPLETE" in msg and "simulated restore failure" in msg and "simulated commit failure" in msg
+        staging = [p for p in out_dir.iterdir() if p.name.startswith(".staging-")]
+        assert len(staging) == 1
+        assert str(staging[0]) in msg
+        backups = {p.name: p.read_bytes() for p in (staging[0] / "backup").iterdir()}
+        assert backups == old  # last recoverable copy survived byte for byte
+
+    def test_cli_reports_recovery_error_and_exits_nonzero(self, tmp_path, monkeypatch, capsys):
+        src = tmp_path / "book.pdf"
+        make_pdf(src, 4)
+        def boom(*a, **k):
+            raise sb.OutputRecoveryError("rollback INCOMPLETE; copies in /x")
+        monkeypatch.setattr(sb, "write_chunks", boom)
+        monkeypatch.setattr(sys, "argv", ["split_book.py", str(src), "--fixed", "4", "--out", str(tmp_path / "o")])
+        with pytest.raises(SystemExit) as ei:
+            sb.main()
+        assert ei.value.code == 1
+        assert "INCOMPLETE" in capsys.readouterr().err
 
     def test_cli_reports_collision_and_exits_nonzero(self, tmp_path):
         src = tmp_path / "book.pdf"

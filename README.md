@@ -91,6 +91,15 @@ Each run records exactly which files it wrote, with checksums, in
 - Legacy folders (no manifest) are never cleaned automatically: delete the old
   chunks yourself once, then re-run.
 - A symlinked output folder is refused.
+- If a file or link named `.pdf-chapter-splitter-manifest.json` already exists
+  but is not a valid manifest written by this tool (your own file, corrupt
+  JSON, a symlink, a folder), it is treated as yours: the run stops before
+  writing anything and the file is left byte for byte as it was.
+- If a write fails **and** restoring the previous output also fails, the tool
+  does not claim success and does not delete the backup. It exits with an
+  error naming the restore problems and the hidden `.staging-*` folder inside
+  the output folder; the previous files are in its `backup/` subfolder. Copy
+  them back by hand, then delete the `.staging-*` folder.
 
 ## Tests
 
